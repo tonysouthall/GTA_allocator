@@ -2037,6 +2037,16 @@
                     formatHours, calculateTotalDuration, formatTime,
                     previewAllocations, previewMeta, commitAllocation, discardPreview
                 } = ctx;
+            const [allocSearch, setAllocSearch] = React.useState('');
+            // Search terms are ANDed; each must appear in the student, email, practical, course code, date or status.
+            const allocHaystack = (a) => {
+                const k = gtaDayKey(a.practicalDate);
+                const d = k ? `${k.slice(8,10)}/${k.slice(5,7)}/${k.slice(0,4)}` : '';
+                return [a.studentName, a.studentEmail, a.practicalName, a.courseCode, d, a.status, a.isReserve === 'Yes' ? 'reserve' : a.isReserve].join(' ').toLowerCase();
+            };
+            const allocTerms = allocSearch.toLowerCase().split(/\s+/).filter(Boolean);
+            const shownAllocations = allocations.map((alloc, idx) => ({ alloc, idx }))
+                .filter(({ alloc }) => { const h = allocHaystack(alloc); return allocTerms.every(t => h.includes(t)); });
             return (
                 <>
                     <div className="bg-white rounded-lg shadow-md p-6 mb-6">
@@ -2429,8 +2439,22 @@
                                     </div>
                                 );
                             })()}
+                            <div className="flex items-center gap-2 mb-2">
+                                <input
+                                    type="search"
+                                    value={allocSearch}
+                                    onChange={e => setAllocSearch(e.target.value)}
+                                    placeholder="Search by student, email, practical, course code or date (e.g. 23/11)"
+                                    className="flex-1 p-2 border rounded text-sm"
+                                />
+                                {allocSearch && <button onClick={() => setAllocSearch('')} className="text-sm text-gray-600 hover:text-gray-900 px-2">Clear</button>}
+                            </div>
+                            <p className="text-xs text-gray-500 mb-2">
+                                {allocSearch ? `Showing ${shownAllocations.length} of ${allocations.length} allocations` : `${allocations.length} allocations`}
+                            </p>
                             <div className="space-y-2 max-h-96 overflow-y-auto">
-                                {allocations.map((alloc, idx) => (
+                                {allocSearch && shownAllocations.length === 0 && <p className="text-sm text-gray-500 p-3">No allocations match "{allocSearch}".</p>}
+                                {shownAllocations.map(({ alloc, idx }) => (
                                     <div key={idx} className={`p-3 border rounded ${
                                         alloc.status === 'Declined' || alloc.status === 'Removed' ? 'bg-red-50 border-red-200' :
                                         alloc.status === 'Confirmed' ? 'bg-green-100 border-green-400' :
