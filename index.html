@@ -431,6 +431,8 @@
             };
             
             const now = new Date();
+            // Sessions a student could claim right now on the Open GTA slots tab.
+            const openNowIds = new Set(openSlotList(practicals, allocations).map(x => String(x.p.id)));
             const availablePracticals = practicals.filter(p => {
                 // Deadline day is inclusive: signup now closes at the END of the
                 // stated day. Previously new Date('2026-03-04') meant midnight,
@@ -677,8 +679,12 @@
 
                             <div className="mb-4">
                                 <label className="block text-sm font-medium mb-2">
-                                    Practicals open for sign-up ({availablePracticals.length}) - click to rank in order of preference
+                                    Choose practicals for the next allocation ({availablePracticals.length} available) - click to rank in order of preference
                                 </label>
+                                <div className="text-sm bg-blue-50 border border-blue-300 rounded p-3 mb-2 text-blue-900">
+                                    <p><strong>Choosing practicals here does not sign you up.</strong> Your choices are used the next time the allocation is run (normally before each term starts). You'll then get an email listing your sessions, with buttons to confirm or decline each one.</p>
+                                    <p className="mt-1">Want a session that's coming up soon? Sessions that still need GTAs are on the <button type="button" onClick={() => setView('vacancies')} className="underline font-semibold">Open GTA slots</button> tab, where you are confirmed straight away. Those sessions are marked <span className="bg-green-100 text-green-800 border border-green-300 px-1 rounded text-xs">Open now</span> below.</p>
+                                </div>
                                 <p className="text-xs text-gray-600 mb-2">Only practicals you can still sign up for are shown here. To look up details of any practical this term, use "Browse all practicals" further down.</p>
                                 <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded p-2 mb-2">⚠️ Listed times are the advertised session length. You are paid for the hours you actually work, not the advertised hours — if a practical finishes early, your pay will reflect the actual time worked.</p>
                                 <div className="space-y-2 max-h-[60vh] overflow-y-auto pr-1 border rounded p-2">
@@ -736,6 +742,12 @@
                                                     )}
                                                 </div>
                                                 <div className="text-sm text-gray-500 mt-1">
+                                                    {openNowIds.has(String(practical.id)) && (
+                                                        <button type="button" onClick={(e) => { e.stopPropagation(); setView('vacancies'); }}
+                                                                className="mr-2 bg-green-100 text-green-800 border border-green-300 px-1.5 rounded text-xs font-medium hover:bg-green-200">
+                                                            Open now - claim it on Open GTA slots →
+                                                        </button>
+                                                    )}
                                                     {practical.slots} slots • Deadline: {new Date(practical.deadline || practical.date).toLocaleDateString()}
                                                     {practical.location && (
                                                         <span className="ml-2">• 📍 {practical.location}</span>
@@ -3298,6 +3310,8 @@
                     setIsSaving(false);
                 }
                 
+                const chosenOpen = openSlotList(practicals, allocations)
+                    .filter(x => preferences.map(String).includes(String(x.p.id)));
                 setPreferences([]);
                 setStudentExpertise([]);
                 setStudentOtherExpertise('');
@@ -3307,7 +3321,18 @@
                 setStudentOpenToOthers(false);
                 setStudentTrained(false);
                 setStudentCommitted(false);
-                alert('Your preferences have been submitted successfully!');
+                const savedMsg = 'Your registration and preferences have been saved.\n\n' +
+                    'This does NOT sign you up for any session yet. Your choices are used the next time the allocation is run, ' +
+                    'and you will then be emailed your sessions to confirm or decline.';
+                if (chosenOpen.length) {
+                    const names = chosenOpen.map(x => '  - ' + x.p.name).join('\n');
+                    if (confirm(savedMsg + `\n\nThese sessions you chose still need GTAs now:\n${names}\n\n` +
+                        'To take one straight away, volunteer for it on the "Open GTA slots" tab. Go there now?')) {
+                        setView('vacancies');
+                    }
+                } else {
+                    alert(savedMsg + '\n\nFor sessions coming up sooner, check the "Open GTA slots" tab, where you are confirmed straight away.');
+                }
             };
 
             const runAllocation = async () => {
