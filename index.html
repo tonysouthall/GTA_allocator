@@ -1758,12 +1758,24 @@
         // next term's and go through the normal fair allocation instead.
         // Change this (YYYY-MM-DD) when next term's allocation has been run.
         const OPEN_SLOTS_UNTIL = '2026-12-31';
+        // Same-day sessions stay open until this long before they start
+        // (keep in step with SAME_DAY_CUTOFF_MINUTES in the Apps Script).
+        const SAME_DAY_CUTOFF_MINUTES = 120;
+        const claimableNow = (p) => {
+            const k = gtaDayKey(p.date), today = gtaDayKey(new Date());
+            if (!k || k < today || k > OPEN_SLOTS_UNTIL) return false;
+            if (k > today) return true;
+            const s = gtaSessions(p);
+            if (s.length === 1 && s[0][0] === 0 && s[0][1] === 24 * 60) return false; // no times set
+            const now = new Date();
+            return Math.min(...s.map(x => x[0])) - (now.getHours() * 60 + now.getMinutes()) >= SAME_DAY_CUTOFF_MINUTES;
+        };
 
         // Upcoming practicals that still need GTAs (from tomorrow up to the cut-off).
         const openSlotList = (practicals, allocations) => {
             const today = gtaDayKey(new Date());
             return practicals
-                .filter(p => gtaDayKey(p.date) > today && gtaDayKey(p.date) <= OPEN_SLOTS_UNTIL)
+                .filter(p => claimableNow(p))
                 .map(p => ({ p, ...practicalCover(p.id, allocations, practicals) }))
                 .filter(x => x.short > 0)
                 .sort((a, b) => gtaDayKey(a.p.date).localeCompare(gtaDayKey(b.p.date)));
@@ -1857,7 +1869,7 @@
                                                 {needsExpertise(p) && <div className="text-xs text-purple-800 mt-1">🎓 Expertise required: {p.tags.join(', ')}</div>}
                                             </div>
                                             <div className="text-right">
-                                                <div className={`text-sm font-bold ${urgent ? 'text-red-700' : 'text-amber-700'}`}>{short} GTA{short !== 1 ? 's' : ''} needed{urgent ? ' - this week' : ''}</div>
+                                                <div className={`text-sm font-bold ${urgent ? 'text-red-700' : 'text-amber-700'}`}>{short} GTA{short !== 1 ? 's' : ''} needed{k === todayKey ? ' - TODAY' : urgent ? ' - this week' : ''}</div>
                                                 <div className="text-xs text-gray-500 mb-2">{active} of {slots} filled</div>
                                                 {onIt ? (
                                                     <span className="text-sm text-green-700">✓ You're on this</span>
