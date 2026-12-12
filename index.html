@@ -23,6 +23,16 @@
             WEB_APP_URL: 'https://script.google.com/macros/s/AKfycbyuJnhGfxj2uE1EomVOWQy0wh-h0j4S5gfPTCi7pEK6rlSoFP3eGujTGa9z-uhWJvsi/exec'
         };
 
+        // Login token from the backend (see ACCESS CONTROL in the Apps Script).
+        // Kept for this browser tab only; the backend decides what each role may do.
+        const AUTH = {
+            _t: '', _r: '',
+            token() { try { return window.sessionStorage.getItem('gtaAuth') || ''; } catch (e) { return AUTH._t; } },
+            role() { try { return window.sessionStorage.getItem('gtaRole') || ''; } catch (e) { return AUTH._r; } },
+            set(t, r) { AUTH._t = t; AUTH._r = r; try { window.sessionStorage.setItem('gtaAuth', t); window.sessionStorage.setItem('gtaRole', r); } catch (e) {} },
+            clear() { AUTH._t = ''; AUTH._r = ''; try { window.sessionStorage.removeItem('gtaAuth'); window.sessionStorage.removeItem('gtaRole'); } catch (e) {} }
+        };
+
         // Google Sheets API via Apps Script (secure - no API key needed)
         const SheetsAPI = {
             async request(action, sheetName, data = null) {
@@ -43,12 +53,17 @@
                         method: 'POST',
                         mode: 'cors',
                         headers: { 'Content-Type': 'text/plain' },
-                        body: JSON.stringify({ action, sheetName, data }),
+                        body: JSON.stringify({ action, sheetName, data, auth: AUTH.token() }),
                         redirect: 'follow',
                         signal: controller.signal
                     });
                     
                     const result = await response.json();
+                    // A login that has expired (or was cancelled) comes back as 'auth'.
+                    if (result && result.code === 'auth' && AUTH.token()) {
+                        AUTH.clear();
+                        window.dispatchEvent(new Event('gta-auth-expired'));
+                    }
                     console.log(`[Sheets] ${action} ${sheetName || ''}: ${((performance.now() - t0) / 1000).toFixed(1)} s`);
                     return result;
                 } catch (error) {
@@ -84,7 +99,7 @@
             async readAll(sheetNames, attempts = 6) {
                 for (let i = 0; i < attempts; i++) {
                     const r = await this.request('readAll', null, { sheets: sheetNames });
-                    if (r && r.success && r.data && sheetNames.every(n => Array.isArray(r.data[n]))) return r.data;
+                    if (r && r.success && r.data && sheetNames.every(n => Array.isArray(r.data[n]))) return Object.assign({}, r.data, { __role: r.role || 'dps' });
                     if (r && typeof r.error === 'string' && r.error.indexOf('Unknown action') !== -1) return null;
                     if (i < attempts - 1) await new Promise(res => setTimeout(res, [500, 1000, 2000, 3000, 4000][i] || 4000));
                 }
@@ -393,6 +408,26 @@
             );
         };
 
+        // Password prompt -> backend login -> token. One prompt at a time.
+        let loginPromptOpen = false;
+        const promptLogin = async (role, label, onSuccess) => {
+            if (loginPromptOpen) return;
+            loginPromptOpen = true;
+            try {
+                const password = prompt(`Enter ${label} password:`);
+                if (password === null) return;
+                const r = await SheetsAPI.request('login', null, { role, password });
+                if (r && r.success && r.token) {
+                    AUTH.set(r.token, r.role);
+                    await onSuccess(r.role);
+                } else {
+                    alert((r && r.error) || 'Could not check the password just now - please try again in a minute.');
+                }
+            } finally {
+                loginPromptOpen = false;
+            }
+        };
+
         const StudentView = ({ ctx }) => {
             const {
                     view, setView, isAdminAuthenticated, setIsAdminAuthenticated, isDPSAuthenticated,
@@ -430,6 +465,14 @@
                 catch (e) { /* non-fatal: the popup simply shows again next visit */ }
             };
             
+            // Fetch this student's own allocations and registrations (the public
+            // data has names and emails removed).
+            useEffect(() => {
+                const t = setTimeout(() => ctx.lookupStudent && ctx.lookupStudent(studentEmail), 600);
+                return () => clearTimeout(t);
+            }, [studentEmail]);
+            const emailChecked = !ctx.isPublicData || (ctx.lookedUp || []).includes((studentEmail || '').toLowerCase().trim());
+
             const now = new Date();
             // Sessions a student could claim right now on the Open GTA slots tab.
             const openNowIds = new Set(openSlotList(practicals, allocations).map(x => String(x.p.id)));
@@ -914,7 +957,7 @@
                                 </div>
                             ) : (
                                 <p className="text-gray-500">
-                                    {studentEmail ? 'No allocations found for this email. Use the address you signed up with (usually firstname.lastname@imperial.ac.uk).' : 'Enter your email above to check.'}
+                                    {!studentEmail ? 'Enter your email above to check.' : !emailChecked ? 'Checking...' : 'No allocations found for this email. Use the address you signed up with (usually firstname.lastname@imperial.ac.uk).'}
                                 </p>
                             )
                         )}
@@ -1795,11 +1838,15 @@
 
         // "Open GTA slots" page: registered GTAs can claim a place directly.
         const VacanciesView = ({ ctx }) => {
-            const { practicals, allocations, submissions, formatTime, loadFromSheets, isConfigured, isOnline, isLoading } = ctx;
+            const { practicals, allocations, submissions, formatTime, loadFromSheets, isConfigured, isOnline, isLoading, lookupStudent, lookedUp, isPublicData } = ctx;
             const [email, setEmail] = React.useState('');
             const [busyId, setBusyId] = React.useState(null);
             const [notice, setNotice] = React.useState(null);
             const [agreed, setAgreed] = React.useState(false);
+            useEffect(() => {
+                const t = setTimeout(() => lookupStudent && lookupStudent(email), 600);
+                return () => clearTimeout(t);
+            }, [email]);
             const lc = (e) => (e || '').toLowerCase().trim();
             const ft = (t) => (formatTime ? formatTime(t) : t);
             const list = openSlotList(practicals, allocations);
@@ -1836,7 +1883,7 @@
                         <input type="email" value={email} onChange={e => setEmail(e.target.value)}
                                placeholder="Your Imperial email (the one you registered with)"
                                className="w-full p-2 border rounded" />
-                        {email && !registered && submissions.length > 0 && (
+                        {email && !registered && (isPublicData ? (lookedUp || []).includes(email.toLowerCase().trim()) : submissions.length > 0) && (
                             <p className="text-sm text-amber-700 mt-2">We don't have a GTA registration for that email yet. Please submit your details in <strong>Student View</strong> first, then come back here.</p>
                         )}
                         {registered && <p className="text-sm text-green-700 mt-2">✓ Registered GTA{mine.length ? ` - you currently have ${mine.length} session${mine.length !== 1 ? 's' : ''}` : ''}.</p>}
@@ -2800,14 +2847,11 @@
                     previewAllocations, previewMeta, commitAllocation, discardPreview
                 } = ctx;
             if (!isAdminAuthenticated) {
-                const checkPassword = () => {
-                    const password = prompt('Enter convenor password:');
-                    if (password === getAdminPassword()) {
-                        setIsAdminAuthenticated(true);
-                    } else if (password !== null) {
-                        alert('Incorrect password');
-                    }
-                };
+                const checkPassword = () => promptLogin('convenor', 'convenor', async (role) => {
+                    setIsAdminAuthenticated(true);
+                    if (role === 'dps') setIsDPSAuthenticated(true);
+                    await loadFromSheets();
+                });
 
                 setTimeout(checkPassword, 100);
 
@@ -2856,8 +2900,11 @@
                                 </button>
                                 <button
                                     onClick={() => {
+                                        AUTH.clear();
                                         setIsAdminAuthenticated(false);
+                                        setIsDPSAuthenticated(false);
                                         setView('student');
+                                        loadFromSheets();
                                     }}
                                     className="bg-purple-600 text-white px-4 py-2 rounded hover:bg-purple-700"
                                 >
@@ -2894,14 +2941,11 @@
                     previewAllocations, previewMeta, commitAllocation, discardPreview
                 } = ctx;
             if (!isDPSAuthenticated) {
-                const checkPassword = () => {
-                    const password = prompt('Enter DPS password:');
-                    if (password === getDPSPassword()) {
-                        setIsDPSAuthenticated(true);
-                    } else if (password !== null) {
-                        alert('Incorrect password');
-                    }
-                };
+                const checkPassword = () => promptLogin('dps', 'DPS', async () => {
+                    setIsDPSAuthenticated(true);
+                    setIsAdminAuthenticated(true);
+                    await loadFromSheets();
+                });
 
                 setTimeout(checkPassword, 100);
 
@@ -2941,8 +2985,11 @@
                                 </button>
                                 <button
                                     onClick={() => {
+                                        AUTH.clear();
                                         setIsDPSAuthenticated(false);
+                                        setIsAdminAuthenticated(false);
                                         setView('student');
+                                        loadFromSheets();
                                     }}
                                     className="bg-purple-600 text-white px-4 py-2 rounded hover:bg-purple-700"
                                 >
@@ -2966,8 +3013,8 @@
                 }
                 catch (e) { return 'student'; }
             });
-            const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(false);
-            const [isDPSAuthenticated, setIsDPSAuthenticated] = useState(false);
+            const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(() => ['convenor', 'dps'].includes(AUTH.role()));
+            const [isDPSAuthenticated, setIsDPSAuthenticated] = useState(() => AUTH.role() === 'dps');
             const [studentName, setStudentName] = useState('');
             const [studentEmail, setStudentEmail] = useState('');
             const [studentExpertise, setStudentExpertise] = useState([]);
@@ -3009,13 +3056,101 @@
             const [previewAllocations, setPreviewAllocations] = useState(null);
             const [previewMeta, setPreviewMeta] = useState(null);
             
-            const getAdminPassword = () => atob('==wI2IDMyI3buVmdu92Y'.split('').reverse().join(''));
+            // Passwords are checked by the backend now (see promptLogin); none are kept in this page.
+            const getAdminPassword = () => null;
             // Placeholder DPS-only password — CHANGE THIS. To generate a new obfuscated value:
             // reverse(btoa('YourNewPassword')) — see console instructions below.
-            const getDPSPassword = () => atob('2IDMyMHbv9GVTBFR'.split('').reverse().join(''));
+            const getDPSPassword = () => null;
 
             // Check if configured
             const isConfigured = CONFIG.WEB_APP_URL !== 'YOUR_WEB_APP_URL_HERE';
+
+            // Converters shared by the full load and the per-student lookup.
+            const convertSubmission = (s, idx) => {
+                let prefs = [];
+                if (Array.isArray(s.preferences)) {
+                    prefs = s.preferences;
+                } else if (typeof s.preferences === 'string' && s.preferences) {
+                    prefs = s.preferences.split(',').map(t => t.trim());
+                } else if (s.preferences) {
+                    prefs = [String(s.preferences)];
+                }
+                
+                let exp = [];
+                if (Array.isArray(s.expertise)) {
+                    exp = s.expertise;
+                } else if (typeof s.expertise === 'string' && s.expertise) {
+                    exp = s.expertise.split(',').map(t => t.trim());
+                } else if (s.expertise) {
+                    exp = [String(s.expertise)];
+                }
+                
+                return {
+                    ...s,
+                    id: s.id || `sub-${idx}-${Date.now()}`,
+                    preferences: prefs.map(x => String(x).trim()).filter(x => x),
+                    expertise: exp,
+                    maxSessions: parseInt(s.maxSessions) || 3,
+                    previousHours: parseInt(s.previousHours) || 0
+                };
+            };
+            const convertAllocation = (a) => ({
+                ...a,
+                practicalId: String(a.practicalId ?? ''),
+                preferenceRank: parseInt(a.preferenceRank) || 1,
+                round: parseInt(a.round) || 1,
+                expertiseMatch: parseInt(a.expertiseMatch) || 0
+            });
+            const convertRating = (r) => ({ ...r, practicalId: String(r.practicalId), rating: parseInt(r.rating) || 0 });
+
+            // Without a login the backend sends allocations with names and emails
+            // removed (enough to count open places). A student's own rows are
+            // fetched by email (lookupStudent) and merged back in by rowKey.
+            const dataRoleRef = React.useRef('dps');
+            const lookupsRef = React.useRef({});
+            const [lookedUp, setLookedUp] = useState([]);
+            const [isPublicData, setIsPublicData] = useState(false);
+            const validEmail = (e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e);
+            const fetchLookup = async (e) => {
+                const r = await SheetsAPI.request('lookupStudent', null, { email: e });
+                if (!r || !r.success || !r.data) return null;
+                const conv = {
+                    allocations: (r.data.allocations || []).map(convertAllocation),
+                    submissions: (r.data.submissions || []).map(convertSubmission),
+                    ratings: (r.data.ratings || []).filter(x => x && x.practicalId).map(convertRating)
+                };
+                lookupsRef.current[e] = conv;
+                return conv;
+            };
+            const mergeAllocations = (list) => {
+                const L = Object.values(lookupsRef.current);
+                if (!L.length) return list;
+                const byKey = {};
+                L.forEach(l => l.allocations.forEach(a => { if (a.rowKey) byKey[a.rowKey] = a; }));
+                const present = new Set(list.map(a => a.rowKey));
+                const out = list.map(a => (a.rowKey && byKey[a.rowKey]) ? byKey[a.rowKey] : a);
+                Object.values(byKey).forEach(a => { if (!present.has(a.rowKey)) out.push(a); });
+                return out;
+            };
+            const mergeById = (list, key) => {
+                const seen = new Set(list.map(x => String(x.id)));
+                const out = [...list];
+                Object.values(lookupsRef.current).forEach(l => l[key].forEach(x => {
+                    if (!seen.has(String(x.id))) { seen.add(String(x.id)); out.push(x); }
+                }));
+                return out;
+            };
+            const lookupStudent = async (email) => {
+                const e = String(email || '').toLowerCase().trim();
+                if (!isConfigured || !validEmail(e) || dataRoleRef.current !== 'public') return null;
+                const conv = await fetchLookup(e);
+                if (!conv) return null;
+                setAllocations(prev => mergeAllocations(prev));
+                setSubmissions(prev => mergeById(prev, 'submissions'));
+                setRatings(prev => mergeById(prev, 'ratings'));
+                setLookedUp(prev => prev.includes(e) ? prev : [...prev, e]);
+                return conv;
+            };
 
             // Load data from Google Sheets
             const loadFromSheets = async () => {
@@ -3034,6 +3169,7 @@
                     if (!all) {
                         all = {};
                         for (const t of tabs) all[t] = await SheetsAPI.read(t);
+                        all.__role = (all.Allocations || []).some(a => a.studentEmail) || !(all.Allocations || []).length ? 'dps' : 'public';
                     }
                     const practicalsData  = all.Practicals;
                     const submissionsData = all.Submissions;
@@ -3056,46 +3192,32 @@
                     }));
                     
                     // Convert submissions data  
-                    const convertedSubmissions = (submissionsData || []).map((s, idx) => {
-                        let prefs = [];
-                        if (Array.isArray(s.preferences)) {
-                            prefs = s.preferences;
-                        } else if (typeof s.preferences === 'string' && s.preferences) {
-                            prefs = s.preferences.split(',').map(t => t.trim());
-                        } else if (s.preferences) {
-                            prefs = [String(s.preferences)];
-                        }
-                        
-                        let exp = [];
-                        if (Array.isArray(s.expertise)) {
-                            exp = s.expertise;
-                        } else if (typeof s.expertise === 'string' && s.expertise) {
-                            exp = s.expertise.split(',').map(t => t.trim());
-                        } else if (s.expertise) {
-                            exp = [String(s.expertise)];
-                        }
-                        
-                        return {
-                            ...s,
-                            id: s.id || `sub-${idx}-${Date.now()}`,
-                            preferences: prefs.map(x => String(x).trim()).filter(x => x),
-                            expertise: exp,
-                            maxSessions: parseInt(s.maxSessions) || 3,
-                            previousHours: parseInt(s.previousHours) || 0
-                        };
-                    });
+                    const convertedSubmissions = (submissionsData || []).map(convertSubmission);
                     
                     // Convert allocations data
-                    const convertedAllocations = (allocationsData || []).map(a => ({
-                        ...a,
-                        practicalId: String(a.practicalId ?? ''),
-                        preferenceRank: parseInt(a.preferenceRank) || 1,
-                        round: parseInt(a.round) || 1,
-                        expertiseMatch: parseInt(a.expertiseMatch) || 0
-                    }));
-                    
+                    let convertedAllocations = (allocationsData || []).map(convertAllocation);
+                    let mergedSubmissions = convertedSubmissions;
+                    let convertedRatings = (ratingsData || []).filter(r => r && r.practicalId).map(convertRating);
+
+                    // Public data: refresh and merge back each student looked up so far.
+                    dataRoleRef.current = all.__role || 'dps';
+                    // Logged in, but the backend served public data: the login has expired.
+                    if (AUTH.token() && dataRoleRef.current === 'public') {
+                        AUTH.clear();
+                        setTimeout(() => window.dispatchEvent(new Event('gta-auth-expired')), 0);
+                    }
+                    setIsPublicData(dataRoleRef.current === 'public');
+                    if (dataRoleRef.current === 'public') {
+                        for (const e of Object.keys(lookupsRef.current)) await fetchLookup(e);
+                        convertedAllocations = mergeAllocations(convertedAllocations);
+                        mergedSubmissions = mergeById(convertedSubmissions, 'submissions');
+                        convertedRatings = mergeById(convertedRatings, 'ratings');
+                    } else {
+                        lookupsRef.current = {};
+                    }
+
                     setPracticals(convertedPracticals);
-                    setSubmissions(convertedSubmissions);
+                    setSubmissions(mergedSubmissions);
                     setAllocations(convertedAllocations);
                     // Vetoes and ratings used to live only in memory, so a veto
                     // vanished on refresh and never reached the allocator.
@@ -3105,11 +3227,7 @@
                         convenorEmail: v.convenorEmail || '',
                         reason: v.reason || ''
                     })));
-                    setRatings((ratingsData || []).filter(r => r && r.practicalId).map(r => ({
-                        ...r,
-                        practicalId: String(r.practicalId),
-                        rating: parseInt(r.rating) || 0
-                    })));
+                    setRatings(convertedRatings);
                     setIsOnline(true);
                     setLastSync(new Date());
                 } catch (error) {
@@ -3121,6 +3239,18 @@
 
             useEffect(() => {
                 loadFromSheets();
+            }, []);
+
+            // Backend says the login has expired: drop back to public access.
+            useEffect(() => {
+                const onExpired = () => {
+                    setIsAdminAuthenticated(false);
+                    setIsDPSAuthenticated(false);
+                    alert('Your login has expired - please log in again.');
+                    loadFromSheets();
+                };
+                window.addEventListener('gta-auth-expired', onExpired);
+                return () => window.removeEventListener('gta-auth-expired', onExpired);
             }, []);
 
             // Save practical to Google Sheets
@@ -3961,21 +4091,23 @@
                     // stale tab can't undo other students' confirms/declines made since
                     // this page loaded. Matches the row's actual isReserve value, so
                     // promoted reserves ('Promoted') can confirm too.
-                    const ok = await SheetsAPI.updateRowsVerified('Allocations', [{
-                        match: {
-                            studentEmail: allocation.studentEmail,
-                            practicalId: String(allocation.practicalId),
-                            isReserve: allocation.isReserve || 'No'
-                        },
-                        values: { status: 'Confirmed' }
-                    }]);
+                    // Checked and saved by the backend, which only touches this student's own row.
+                    const r = await SheetsAPI.request('studentConfirm', null, {
+                        email: allocation.studentEmail, practicalId: String(allocation.practicalId)
+                    });
+                    const ok = r && r.success;
                     setIsSaving(false);
+                    if (r && r.success === false && r.error) {
+                        alert(`Sorry - ${r.error}`);
+                        return;
+                    }
                     if (!ok) {
                         alert(`Sorry - your confirmation for "${allocation.practicalName}" could not be saved (a temporary problem connecting to Google). Please try again in a minute, or email ${'t.southall@imperial.ac.uk'} if it keeps failing.`);
                         return;
                     }
                 }
                 setAllocations(updatedAllocations);
+                if (dataRoleRef.current === 'public') await lookupStudent(allocation.studentEmail);
                 alert(`Thank you - "${allocation.practicalName}" is confirmed.`);
             };
 
@@ -3990,122 +4122,62 @@
                     return;
                 }
                 
-                // Find a reserve for this practical to promote
-                const reserve = allocations.find(a => 
-                    String(a.practicalId) === String(allocation.practicalId) && 
-                    a.isReserve === 'Yes' && 
-                    (!a.status || a.status === 'Pending')
-                );
-                
-                // Update allocations
-                const updatedAllocations = allocations.map(a => {
-                    // Mark declined allocation
-                    if (a.studentEmail === allocation.studentEmail && String(a.practicalId) === String(allocation.practicalId) && a.isReserve !== 'Yes') {
-                        return { ...a, status: 'Declined' };
-                    }
-                    // Promote reserve if found
-                    if (reserve && a.studentEmail === reserve.studentEmail && String(a.practicalId) === String(reserve.practicalId) && a.isReserve === 'Yes') {
-                        return { ...a, isReserve: 'Promoted', status: 'Pending' };
-                    }
-                    return a;
-                });
-                
-                setAllocations(updatedAllocations);
-                
+                // The backend records the decline, promotes the first waiting reserve
+                // and emails the reserve and the convenor.
                 if (isConfigured) {
                     setIsSaving(true);
-                    // Update only the two rows actually affected (the declining
-                    // student's row, and the promoted reserve's row if any) - not
-                    // the whole sheet, so a stale tab can't undo other students'
-                    // confirms/declines/promotions made since this page loaded.
-                    const rowUpdates = [{
-                        match: {
-                            studentEmail: allocation.studentEmail,
-                            practicalId: String(allocation.practicalId),
-                            isReserve: allocation.isReserve || 'No'
-                        },
-                        values: { status: 'Declined' }
-                    }];
-                    if (reserve) {
-                        rowUpdates.push({
-                            match: {
-                                studentEmail: reserve.studentEmail,
-                                practicalId: String(reserve.practicalId),
-                                isReserve: 'Yes'
-                            },
-                            values: { isReserve: 'Promoted', status: 'Pending' }
-                        });
-                    }
-                    const saved = await SheetsAPI.updateRowsVerified('Allocations', rowUpdates);
-                    if (!saved) {
-                        setIsSaving(false);
-                        alert(`Sorry - your decline for "${allocation.practicalName}" could not be saved (a temporary problem connecting to Google). Please try again in a minute.`);
+                    const r = await SheetsAPI.request('studentDecline', null, {
+                        email: allocation.studentEmail, practicalId: String(allocation.practicalId)
+                    });
+                    setIsSaving(false);
+                    if (!r || !r.success) {
+                        alert(r && r.error ? `Sorry - ${r.error}` : `Sorry - your decline for "${allocation.practicalName}" could not be saved (a temporary problem connecting to Google). Please try again in a minute.`);
                         await loadFromSheets();
                         return;
                     }
-                    
-                    // Notify reserve if one was promoted
-                    if (reserve) {
-                        await SheetsAPI.request('notifyPromotedReserve', 'Allocations', {
-                            practicalId: String(allocation.practicalId),
-                            studentEmail: reserve.studentEmail,
-                            studentName: reserve.studentName,
-                            practicalName: allocation.practicalName,
-                            practicalDate: allocation.practicalDate,
-                            courseCode: allocation.courseCode,
-                            convenorEmail: allocation.convenorEmail
-                        });
-                    }
-                    
-                    // Notify convenor of the decline
-                    await SheetsAPI.request('notifyConvenorDecline', 'Allocations', {
-                        studentEmail: allocation.studentEmail,
-                        practicalId: String(allocation.practicalId),
-                        convenorEmail: allocation.convenorEmail,
-                        studentName: allocation.studentName,
-                        practicalName: allocation.practicalName,
-                        reserveName: reserve?.studentName || null
-                    });
-                    
-                    setIsSaving(false);
+                    await loadFromSheets();
+                    alert(r.reserveName
+                        ? `You have declined this allocation. ${r.reserveName} (reserve) has been notified to take your place.`
+                        : 'You have declined this allocation. The convenor has been notified.');
+                    return;
                 }
-                
-                if (reserve) {
-                    alert(`You have declined this allocation. ${reserve.studentName} (reserve) has been notified to take your place.`);
-                } else {
-                    alert('You have declined this allocation. The convenor has been notified.');
-                }
+                setAllocations(allocations.map(a =>
+                    (a.studentEmail === allocation.studentEmail && String(a.practicalId) === String(allocation.practicalId) && a.isReserve !== 'Yes')
+                        ? { ...a, status: 'Declined' } : a));
+                alert('You have declined this allocation.');
             };
 
-            // Check URL for confirm/decline actions on page load
+            // Check URL for confirm/decline actions (links in allocation emails), once
+            // the first load has finished. The student's own rows are looked up by email.
+            const urlActionDone = React.useRef(false);
             useEffect(() => {
                 const params = new URLSearchParams(window.location.search);
                 const action = params.get('action');
                 const email = params.get('email');
                 const practicalId = params.get('practical');
-                
-                if (action && email && practicalId && allocations.length > 0) {
-                    const allocation = allocations.find(a => 
-                        a.studentEmail?.toLowerCase() === email.toLowerCase() && 
+                if (!action || !email || !practicalId || urlActionDone.current || !lastSync) return;
+                urlActionDone.current = true;
+                (async () => {
+                    const looked = await lookupStudent(email);
+                    const pool = looked ? looked.allocations : allocations;
+                    const allocation = pool.find(a =>
+                        a.studentEmail?.toLowerCase() === email.toLowerCase() &&
                         String(a.practicalId) === String(practicalId) &&
                         a.isReserve !== 'Yes' && a.status !== 'Removed'
                     );
-                    
                     if (allocation) {
                         setStudentEmail(email);
                         setView('student');
-                        
                         // Clear URL params
                         window.history.replaceState({}, '', window.location.pathname);
-                        
                         if (action === 'confirm') {
                             setTimeout(() => confirmAllocation(allocation), 500);
                         } else if (action === 'decline') {
                             setTimeout(() => declineAllocation(allocation), 500);
                         }
                     }
-                }
-            }, [allocations]);
+                })();
+            }, [lastSync]);
 
 
 
@@ -4127,7 +4199,8 @@
                 setPreferences, submissions, setSubmissions, allocations, setAllocations,
                 maxSlotsPerStudent, setMaxSlotsPerStudent, expertiseTags, setExpertiseTags,
                 isLoading, setIsLoading, isOnline, lastSync, isSaving, setIsSaving,
-                isConfigured, loadFromSheets, addPractical, deletePractical, updatePractical,
+                isConfigured, loadFromSheets, lookupStudent, lookedUp, isPublicData,
+                addPractical, deletePractical, updatePractical,
                 submitPreferences, runAllocation, exportAllocations, clearAllocations,
                 previewAllocations, previewMeta, commitAllocation, discardPreview,
                 clearSubmissions, clearPracticals, clearAllData, confirmAllocation,
@@ -4135,7 +4208,9 @@
                 formatHours, calculateTotalDuration, formatTime, reassignAllocation, fillSlot
             };
 
-            if (isLoading && isConfigured) {
+            // Full-screen loader only for the first load: reloading later must not
+            // unmount the views (it wiped the volunteer confirmation and typed emails).
+            if (isLoading && isConfigured && !lastSync) {
                 return (
                     <div className="min-h-screen bg-gray-100 flex items-center justify-center">
                         <div className="text-center">
