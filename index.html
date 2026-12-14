@@ -338,6 +338,20 @@
 
         // A bare 'YYYY-MM-DD' parses as midnight UTC, which made a deadline
         // expire at the start of its own day. Treat it as 23:59:59 local.
+        // Archived practicals (a past term's sessions) are kept in the sheet as
+        // templates for next year, but hidden from sign-up, browsing and the allocator.
+        const isArchived = (p) => String((p && p.archived) || '').trim().toLowerCase() === 'yes';
+        const notArchived = (p) => !isArchived(p);
+        // Same weekday a year on (52 weeks), as "YYYY-MM-DD".
+        const shiftOneYear = (value) => {
+            if (!value) return '';
+            const k = gtaDayKey(value);
+            if (!k) return '';
+            const d = new Date(+k.slice(0, 4), +k.slice(5, 7) - 1, +k.slice(8, 10));
+            d.setDate(d.getDate() + 364);
+            return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+        };
+
         const endOfDay = (value) => {
             if (!value) return new Date(0);
             const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value).trim());
@@ -370,7 +384,7 @@
                     setPreferences, submissions, setSubmissions, allocations, setAllocations,
                     maxSlotsPerStudent, setMaxSlotsPerStudent, expertiseTags, setExpertiseTags, isLoading,
                     setIsLoading, isOnline, lastSync, isSaving, setIsSaving, isConfigured, loadFromSheets,
-                    addPractical, deletePractical, updatePractical, submitPreferences, runAllocation,
+                    addPractical, deletePractical, updatePractical, setPracticalsArchived, submitPreferences, runAllocation,
                     exportAllocations, clearAllocations, clearSubmissions, clearPracticals, clearAllData,
                     confirmAllocation, declineAllocation, getAdminPassword, getDPSPassword, sessionMinutes,
                     formatHours, calculateTotalDuration, formatTime,
@@ -438,7 +452,7 @@
                     setPreferences, submissions, setSubmissions, allocations, setAllocations,
                     maxSlotsPerStudent, setMaxSlotsPerStudent, expertiseTags, setExpertiseTags, isLoading,
                     setIsLoading, isOnline, lastSync, isSaving, setIsSaving, isConfigured, loadFromSheets,
-                    addPractical, deletePractical, updatePractical, submitPreferences, runAllocation,
+                    addPractical, deletePractical, updatePractical, setPracticalsArchived, submitPreferences, runAllocation,
                     exportAllocations, clearAllocations, clearSubmissions, clearPracticals, clearAllData,
                     confirmAllocation, declineAllocation, getAdminPassword, getDPSPassword, sessionMinutes,
                     formatHours, calculateTotalDuration, formatTime,
@@ -476,7 +490,7 @@
             const now = new Date();
             // Sessions a student could claim right now on the Open GTA slots tab.
             const openNowIds = new Set(openSlotList(practicals, allocations).map(x => String(x.p.id)));
-            const availablePracticals = practicals.filter(p => {
+            const availablePracticals = practicals.filter(notArchived).filter(p => {
                 // Deadline day is inclusive: signup now closes at the END of the
                 // stated day. Previously new Date('2026-03-04') meant midnight,
                 // so the deadline day itself was already closed.
@@ -988,7 +1002,7 @@
                     setPreferences, submissions, setSubmissions, allocations, setAllocations,
                     maxSlotsPerStudent, setMaxSlotsPerStudent, expertiseTags, setExpertiseTags, isLoading,
                     setIsLoading, isOnline, lastSync, isSaving, setIsSaving, isConfigured, loadFromSheets,
-                    addPractical, deletePractical, updatePractical, submitPreferences, runAllocation,
+                    addPractical, deletePractical, updatePractical, setPracticalsArchived, submitPreferences, runAllocation,
                     exportAllocations, clearAllocations, clearSubmissions, clearPracticals, clearAllData,
                     confirmAllocation, declineAllocation, getAdminPassword, getDPSPassword, sessionMinutes,
                     formatHours, calculateTotalDuration, formatTime,
@@ -996,11 +1010,38 @@
                 } = ctx;
             const [newPractical, setNewPractical] = useState({ name: '', date: '', slots: 5, deadline: '', tags: [], courseCode: '', documentUrl: '', convenorEmail: '', teachingStaff: '', location: '', morningStart: '', morningEnd: '', afternoonStart: '', afternoonEnd: '' });
             const [editingPractical, setEditingPractical] = useState(null);
+            const [showArchived, setShowArchived] = useState(false);
+            const [archiveQuery, setArchiveQuery] = useState('');
+            const addFormRef = React.useRef(null);
+            const activePracticals = practicals.filter(notArchived);
+            const archivedPracticals = practicals.filter(isArchived)
+                .sort((a, b) => (a.courseCode || '').localeCompare(b.courseCode || '') || gtaDayKey(a.date).localeCompare(gtaDayKey(b.date)));
+            const todayKey = gtaDayKey(new Date());
+            const pastActive = activePracticals.filter(p => gtaDayKey(p.date) && gtaDayKey(p.date) < todayKey);
+            // Upcoming practicals whose sign-up deadline has already passed.
+            const closedUpcoming = activePracticals.filter(p =>
+                gtaDayKey(p.date) && gtaDayKey(p.date) > todayKey && new Date() >= endOfDay(p.deadline || p.date));
+            // Copy an archived practical into the Add form, dates moved on a year
+            // (same weekday), for the convenor to check and add.
+            const reusePractical = (p) => {
+                setNewPractical({
+                    name: p.name || '', courseCode: p.courseCode || '',
+                    date: shiftOneYear(p.date), deadline: shiftOneYear(p.deadline || p.date),
+                    slots: p.slots || 1, tags: Array.isArray(p.tags) ? p.tags : [],
+                    expertiseRequired: p.expertiseRequired || 'No',
+                    documentUrl: p.documentUrl || '', convenorEmail: p.convenorEmail || '',
+                    teachingStaff: p.teachingStaff || '', location: p.location || '',
+                    morningStart: p.morningStart || '', morningEnd: p.morningEnd || '',
+                    afternoonStart: p.afternoonStart || '', afternoonEnd: p.afternoonEnd || ''
+                });
+                setTimeout(() => addFormRef.current && addFormRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0);
+            };
 
             return (
                 <>
-                    <div className="bg-white rounded-lg shadow-md p-6 mb-6">
+                    <div ref={addFormRef} className="bg-white rounded-lg shadow-md p-6 mb-6">
                         <h3 className="text-xl font-semibold mb-4">Add Practical</h3>
+                        <p className="text-sm text-gray-500 mb-2">💡 Ran this practical last year? Find it under <strong>Archived practicals</strong> below and click <strong>Reuse next year</strong> to fill this form in, then check the details.</p>
                         <p className="text-sm text-gray-500 mb-4">All fields are required <span className="text-red-500">*</span></p>
                         
                         <div className="grid grid-cols-3 gap-4 mb-4">
@@ -1249,12 +1290,56 @@
                     </div>
 
                     <div className="bg-white rounded-lg shadow-md p-6 mb-6">
-                        <h3 className="text-xl font-semibold mb-4">Current Practicals ({practicals.length})</h3>
-                        {practicals.length === 0 ? (
+                        <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
+                            <h3 className="text-xl font-semibold">Current Practicals ({activePracticals.length})</h3>
+                            <div className="flex flex-wrap gap-2">
+                            {closedUpcoming.length > 0 && (
+                                <button
+                                    onClick={async () => {
+                                        const ans = prompt(`${closedUpcoming.length} upcoming practical(s) have a sign-up deadline that has already passed:\n\n` +
+                                            closedUpcoming.map(p => `• ${p.name} (${new Date(p.date).toLocaleDateString('en-GB')})`).join('\n') +
+                                            `\n\nNew sign-up deadline for all of these (YYYY-MM-DD):`, '');
+                                        if (ans === null) return;
+                                        const k = gtaDayKey(ans.trim());
+                                        if (!/^\d{4}-\d{2}-\d{2}$/.test(ans.trim()) || !k || k < todayKey) { alert('Please enter a date from today onwards, as YYYY-MM-DD.'); return; }
+                                        const tooLate = closedUpcoming.filter(p => gtaDayKey(p.date) <= k);
+                                        if (tooLate.length && !confirm(`${tooLate.length} of these run on or before ${k}, so their deadline would be after the session:\n\n` + tooLate.map(p => '• ' + p.name).join('\n') + '\n\nContinue anyway?')) return;
+                                        const ids = new Set(closedUpcoming.map(p => String(p.id)));
+                                        const before = practicals;
+                                        setPracticals(practicals.map(p => ids.has(String(p.id)) ? { ...p, deadline: k } : p));
+                                        if (!isConfigured) return;
+                                        setIsSaving(true);
+                                        const ok = await SheetsAPI.updateRowsVerified('Practicals', [...ids].map(id => ({ match: { id }, values: { deadline: k } })));
+                                        setIsSaving(false);
+                                        if (ok) alert(`Sign-up reopened for ${ids.size} practical(s), deadline ${new Date(k).toLocaleDateString('en-GB')}.`);
+                                        else { setPracticals(before); alert('Could not save to Google Sheets - nothing was changed.'); }
+                                    }}
+                                    disabled={isSaving}
+                                    className="text-sm bg-green-600 text-white px-3 py-1.5 rounded hover:bg-green-700 disabled:opacity-50"
+                                >
+                                    🔓 Reopen closed upcoming ({closedUpcoming.length})
+                                </button>
+                            )}
+                            {pastActive.length > 0 && (
+                                <button
+                                    onClick={async () => {
+                                        if (!confirm(`Archive the ${pastActive.length} practical(s) dated before today?\n\nThey disappear from sign-up, browsing and the allocator, but stay in the sheet with their GTA records. You can restore them, or reuse them next year, from "Archived practicals".`)) return;
+                                        const ok = await setPracticalsArchived(pastActive.map(p => p.id), true);
+                                        if (ok) alert(`Archived ${pastActive.length} practical(s).`);
+                                    }}
+                                    disabled={isSaving}
+                                    className="text-sm bg-gray-700 text-white px-3 py-1.5 rounded hover:bg-gray-800 disabled:opacity-50"
+                                >
+                                    🗄️ Archive past practicals ({pastActive.length})
+                                </button>
+                            )}
+                            </div>
+                        </div>
+                        {activePracticals.length === 0 ? (
                             <p className="text-gray-500">No practicals added yet</p>
                         ) : (
                             <div className="space-y-2">
-                                {practicals.map(practical => {
+                                {activePracticals.map(practical => {
                                     const deadline = endOfDay(practical.deadline || practical.date);
                                     const isOpen = new Date() < deadline;
                                     return (
@@ -1317,6 +1402,14 @@
                                                     Edit
                                                 </button>
                                                 <button
+                                                    onClick={() => setPracticalsArchived([practical.id], true)}
+                                                    disabled={isSaving}
+                                                    className="text-gray-600 hover:text-gray-800 px-3 py-1 border border-gray-300 rounded text-sm disabled:opacity-50"
+                                                    title="Hide from sign-up and keep as a template for next year"
+                                                >
+                                                    Archive
+                                                </button>
+                                                <button
                                                     onClick={() => {
                                                         if (confirm('Delete this practical?')) {
                                                             deletePractical(practical.id);
@@ -1330,6 +1423,52 @@
                                         </div>
                                     );
                                 })}
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="bg-white rounded-lg shadow-md p-6 mb-6">
+                        <button onClick={() => setShowArchived(!showArchived)} className="w-full flex justify-between items-center text-left">
+                            <span><h3 className="text-xl font-semibold inline">🗄️ Archived practicals ({archivedPracticals.length})</h3> <span className="text-sm text-gray-500">(previous terms; not open for sign-up)</span></span>
+                            <span className="text-sm text-blue-600">{showArchived ? 'Hide ▲' : 'Show ▼'}</span>
+                        </button>
+                        {showArchived && (
+                            <div className="mt-4">
+                                <input value={archiveQuery} onChange={e => setArchiveQuery(e.target.value)}
+                                       placeholder="Search by name, module code, convenor or staff"
+                                       className="w-full p-2 border rounded text-sm mb-3" />
+                                <div className="max-h-[60vh] overflow-y-auto space-y-2 pr-1">
+                                    {archivedPracticals
+                                        .filter(p => !archiveQuery || [p.name, p.courseCode, p.convenorEmail, p.teachingStaff, p.location].join(' ').toLowerCase().includes(archiveQuery.toLowerCase()))
+                                        .map(p => {
+                                            const times = [[p.morningStart, p.morningEnd], [p.afternoonStart, p.afternoonEnd]].filter(([a, b]) => a && b).map(([a, b]) => `${formatTime(a)}–${formatTime(b)}`).join(' & ');
+                                            return (
+                                                <div key={p.id} className="flex justify-between items-start p-3 bg-gray-50 rounded text-sm">
+                                                    <div>
+                                                        <div className="font-medium">{p.name} {p.courseCode && <span className="text-purple-600">({p.courseCode})</span>}</div>
+                                                        <div className="text-gray-600">
+                                                            {p.date ? new Date(p.date).toLocaleDateString('en-GB') : 'No date'}
+                                                            {times ? ` • ${times}` : ''} • {p.slots} slots
+                                                            {p.location ? ` • 📍 ${p.location}` : ''}{p.teachingStaff ? ` • 👥 ${p.teachingStaff}` : ''}
+                                                        </div>
+                                                    </div>
+                                                    <div className="flex gap-2 ml-4 flex-shrink-0">
+                                                        <button onClick={() => reusePractical(p)}
+                                                                className="text-purple-700 hover:text-purple-900 px-3 py-1 border border-purple-300 rounded"
+                                                                title="Copy into the Add Practical form with the date moved on a year">
+                                                            Reuse next year
+                                                        </button>
+                                                        <button onClick={() => setPracticalsArchived([p.id], false)} disabled={isSaving}
+                                                                className="text-gray-600 hover:text-gray-800 px-3 py-1 border border-gray-300 rounded disabled:opacity-50"
+                                                                title="Put this practical back in the current list">
+                                                            Restore
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    {archivedPracticals.length === 0 && <p className="text-gray-500 text-sm">Nothing archived yet.</p>}
+                                </div>
                             </div>
                         )}
                     </div>
@@ -1604,7 +1743,8 @@
         };
 
         // Read-only list of every practical this term, for students to browse.
-        const AllPracticalsList = ({ practicals, formatTime }) => {
+        const AllPracticalsList = ({ practicals: allPracticals, formatTime }) => {
+            const practicals = allPracticals.filter(notArchived);
             const [open, setOpen] = React.useState(false);
             const [q, setQ] = React.useState('');
             const [showPast, setShowPast] = React.useState(false);
@@ -1830,6 +1970,7 @@
         const openSlotList = (practicals, allocations) => {
             const today = gtaDayKey(new Date());
             return practicals
+                .filter(notArchived)
                 .filter(p => claimableNow(p))
                 .map(p => ({ p, ...practicalCover(p.id, allocations, practicals) }))
                 .filter(x => x.short > 0)
@@ -2102,7 +2243,7 @@
                     setPreferences, submissions, setSubmissions, allocations, setAllocations,
                     maxSlotsPerStudent, setMaxSlotsPerStudent, expertiseTags, setExpertiseTags, isLoading,
                     setIsLoading, isOnline, lastSync, isSaving, setIsSaving, isConfigured, loadFromSheets,
-                    addPractical, deletePractical, updatePractical, submitPreferences, runAllocation,
+                    addPractical, deletePractical, updatePractical, setPracticalsArchived, submitPreferences, runAllocation,
                     exportAllocations, clearAllocations, clearSubmissions, clearPracticals, clearAllData,
                     confirmAllocation, declineAllocation, getAdminPassword, getDPSPassword, sessionMinutes,
                     formatHours, calculateTotalDuration, formatTime,
@@ -2167,7 +2308,7 @@
                             // Old entries left over from a previous term will have
                             // students allocated to them, so surface them here.
                             const today = new Date(); today.setHours(0, 0, 0, 0);
-                            const stale = practicals.filter(p => p.date && new Date(p.date) < today);
+                            const stale = practicals.filter(notArchived).filter(p => p.date && new Date(p.date) < today);
                             if (stale.length === 0) return null;
                             return (
                                 <div className="bg-orange-50 border border-orange-300 rounded-lg p-4 mb-4">
@@ -2176,8 +2317,8 @@
                                     </p>
                                     <p className="text-sm text-orange-700 mt-1">
                                         The allocation runs over every practical in the sheet, including these.
-                                        Delete any left over from a previous term before running, or students
-                                        will be allocated to them.
+                                        Archive any left over from a previous term (Convenor or DPS view,
+                                        "Archive past practicals") before running, or students will be allocated to them.
                                     </p>
                                     <ul className="text-xs text-orange-700 mt-2 list-disc list-inside max-h-24 overflow-y-auto">
                                         {stale.map(p => (
@@ -2215,7 +2356,7 @@
                                 return isNaN(t) ? 0 : t;
                             };
                             const fmtD = (d) => { const t = parseD(d); return t ? new Date(t).toLocaleDateString('en-GB') : (d || ''); };
-                            const coverage = practicals.map(p => {
+                            const coverage = practicals.filter(notArchived).map(p => {
                                 const filled = main.filter(r => String(r.practicalId) === String(p.id)).length;
                                 const total = parseInt(p.slots) || 0;
                                 const times = [[p.morningStart, p.morningEnd], [p.afternoonStart, p.afternoonEnd]]
@@ -2405,7 +2546,7 @@
                                 </button>
                                 <button
                                     onClick={async () => {
-                                        const open = practicals.filter(p => new Date() < endOfDay(p.deadline || p.date));
+                                        const open = practicals.filter(notArchived).filter(p => new Date() < endOfDay(p.deadline || p.date));
                                         if (!open.length) { alert('No practicals are currently open for sign-up.'); return; }
                                         if (!confirm(`Email every student who has signed up before about the ${open.length} practical(s) currently open for sign-up?\n\n` + open.map(p => '• ' + p.name).join('\n') + '\n\nOne email per student. It will not send if there is not enough email quota left today.')) return;
                                         setIsSaving(true);
@@ -2485,7 +2626,7 @@
 
                             {(() => {
                                 const ids = [...new Set([...allocations.map(a => String(a.practicalId)),
-                                    ...practicals.filter(p => gtaDayKey(p.date) >= gtaDayKey(new Date()) && gtaDayKey(p.date) <= OPEN_SLOTS_UNTIL).map(p => String(p.id))])];
+                                    ...practicals.filter(notArchived).filter(p => gtaDayKey(p.date) >= gtaDayKey(new Date()) && gtaDayKey(p.date) <= OPEN_SLOTS_UNTIL).map(p => String(p.id))])];
                                 const gaps = ids.map(id => ({ id, ...practicalCover(id, allocations, practicals) }))
                                     .filter(g => g.short > 0 && g.practical)
                                     .sort((a, b) => gtaDayKey(a.practical.date).localeCompare(gtaDayKey(b.practical.date)));
@@ -2840,7 +2981,7 @@
                     setPreferences, submissions, setSubmissions, allocations, setAllocations,
                     maxSlotsPerStudent, setMaxSlotsPerStudent, expertiseTags, setExpertiseTags, isLoading,
                     setIsLoading, isOnline, lastSync, isSaving, setIsSaving, isConfigured, loadFromSheets,
-                    addPractical, deletePractical, updatePractical, submitPreferences, runAllocation,
+                    addPractical, deletePractical, updatePractical, setPracticalsArchived, submitPreferences, runAllocation,
                     exportAllocations, clearAllocations, clearSubmissions, clearPracticals, clearAllData,
                     confirmAllocation, declineAllocation, getAdminPassword, getDPSPassword, sessionMinutes,
                     formatHours, calculateTotalDuration, formatTime,
@@ -2934,7 +3075,7 @@
                     setPreferences, submissions, setSubmissions, allocations, setAllocations,
                     maxSlotsPerStudent, setMaxSlotsPerStudent, expertiseTags, setExpertiseTags, isLoading,
                     setIsLoading, isOnline, lastSync, isSaving, setIsSaving, isConfigured, loadFromSheets,
-                    addPractical, deletePractical, updatePractical, submitPreferences, runAllocation,
+                    addPractical, deletePractical, updatePractical, setPracticalsArchived, submitPreferences, runAllocation,
                     exportAllocations, clearAllocations, clearSubmissions, clearPracticals, clearAllData,
                     confirmAllocation, declineAllocation, getAdminPassword, getDPSPassword, sessionMinutes,
                     formatHours, calculateTotalDuration, formatTime,
@@ -3189,7 +3330,13 @@
                         morningEnd: toHHMM(p.morningEnd),
                         afternoonStart: toHHMM(p.afternoonStart),
                         afternoonEnd: toHHMM(p.afternoonEnd)
-                    }));
+                    })).map(p => {
+                        // An empty time cell can come back from Sheets as midnight,
+                        // which showed as "12:00 AM–12:00 AM". Treat it as no session.
+                        if (p.morningStart === '00:00' && p.morningEnd === '00:00') { p.morningStart = ''; p.morningEnd = ''; }
+                        if (p.afternoonStart === '00:00' && p.afternoonEnd === '00:00') { p.afternoonStart = ''; p.afternoonEnd = ''; }
+                        return p;
+                    });
                     
                     // Convert submissions data  
                     const convertedSubmissions = (submissionsData || []).map(convertSubmission);
@@ -3292,7 +3439,8 @@
                         morningStart: newPractical.morningStart || '',
                         morningEnd: newPractical.morningEnd || '',
                         afternoonStart: newPractical.afternoonStart || '',
-                        afternoonEnd: newPractical.afternoonEnd || ''
+                        afternoonEnd: newPractical.afternoonEnd || '',
+                        archived: ''
                     };
                     await SheetsAPI.append('Practicals', rowData);
                     setIsSaving(false);
@@ -3308,6 +3456,26 @@
                     await SheetsAPI.deleteRow('Practicals', id);
                     setIsSaving(false);
                 }
+            };
+
+            // Archive (or restore) practicals by id. Writes only the "archived"
+            // column, so nothing else on the row can be overwritten.
+            const setPracticalsArchived = async (ids, archive) => {
+                const idSet = new Set(ids.map(String));
+                if (!idSet.size) return true;
+                const value = archive ? 'Yes' : '';
+                const before = practicals;
+                setPracticals(practicals.map(p => idSet.has(String(p.id)) ? { ...p, archived: value } : p));
+                if (!isConfigured) return true;
+                setIsSaving(true);
+                const ok = await SheetsAPI.updateRowsVerified('Practicals',
+                    [...idSet].map(id => ({ match: { id }, values: { archived: value } })));
+                setIsSaving(false);
+                if (!ok) {
+                    setPracticals(before);
+                    alert('Could not save to Google Sheets. Check that the Practicals sheet has a column headed "archived", then try again.');
+                }
+                return ok;
             };
 
             const sessionMinutes = (startTime, endTime) => {
@@ -3369,7 +3537,8 @@
                         morningStart: updatedPractical.morningStart || '',
                         morningEnd: updatedPractical.morningEnd || '',
                         afternoonStart: updatedPractical.afternoonStart || '',
-                        afternoonEnd: updatedPractical.afternoonEnd || ''
+                        afternoonEnd: updatedPractical.afternoonEnd || '',
+                        archived: isArchived(updatedPractical) ? 'Yes' : ''
                     };
                     await SheetsAPI.updateRow('Practicals', rowData);
                     setIsSaving(false);
@@ -3466,6 +3635,8 @@
             };
 
             const runAllocation = async () => {
+                // Archived (previous-term) practicals never take part in an allocation.
+                const activePracticals = practicals.filter(notArchived);
                 const results = [];
                 const studentAllocations = {};
                 const practicalFills = {};
@@ -3476,7 +3647,7 @@
                 // this file is served publicly and is readable by anyone.
                 const blockedStudents = [];
                 
-                practicals.forEach(p => { practicalFills[p.id] = 0; });
+                activePracticals.forEach(p => { practicalFills[p.id] = 0; });
                 submissions.forEach(s => { studentAllocations[s.email] = 0; });
 
                 // TIMETABLE CLASH CHECK. A GTA on a practical covers all of its
@@ -3551,7 +3722,7 @@
                         
                         for (let prefIdx = 0; prefIdx < student.preferences.length; prefIdx++) {
                             const practicalId = student.preferences[prefIdx];
-                            const practical = practicals.find(p => p.id === practicalId);
+                            const practical = activePracticals.find(p => p.id === practicalId);
                             
                             if (!practical) continue;
                             if (practicalFills[practicalId] >= practical.slots) continue;
@@ -3745,7 +3916,7 @@
                 // do both immediately, leaving no chance to check the result first.
                 // Independent audit: list any student still double-booked (should be none).
                 const practicalById = {};
-                practicals.forEach(p => { practicalById[String(p.id)] = p; });
+                activePracticals.forEach(p => { practicalById[String(p.id)] = p; });
                 const remainingClashes = [];
                 const byStudent = {};
                 results.filter(r => r.isReserve === 'No').forEach(r => {
@@ -3763,7 +3934,7 @@
 
                 const mainAllocations = results.filter(r => r.isReserve === 'No');
                 const reserveAllocations = results.filter(r => r.isReserve === 'Yes');
-                const totalSlotsAll = practicals.reduce((n, p) => n + (parseInt(p.slots) || 0), 0);
+                const totalSlotsAll = activePracticals.reduce((n, p) => n + (parseInt(p.slots) || 0), 0);
                 const unfilledAll = totalSlotsAll - mainAllocations.length;
                 const dupNote = duplicateCount > 0
                     ? `\n\n${duplicateCount} duplicate submission(s) ignored - only each student's most recent entry was used.`
@@ -4200,7 +4371,7 @@
                 maxSlotsPerStudent, setMaxSlotsPerStudent, expertiseTags, setExpertiseTags,
                 isLoading, setIsLoading, isOnline, lastSync, isSaving, setIsSaving,
                 isConfigured, loadFromSheets, lookupStudent, lookedUp, isPublicData,
-                addPractical, deletePractical, updatePractical,
+                addPractical, deletePractical, updatePractical, setPracticalsArchived,
                 submitPreferences, runAllocation, exportAllocations, clearAllocations,
                 previewAllocations, previewMeta, commitAllocation, discardPreview,
                 clearSubmissions, clearPracticals, clearAllData, confirmAllocation,
