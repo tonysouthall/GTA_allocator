@@ -342,6 +342,10 @@
         // templates for next year, but hidden from sign-up, browsing and the allocator.
         const isArchived = (p) => String((p && p.archived) || '').trim().toLowerCase() === 'yes';
         const notArchived = (p) => !isArchived(p);
+        // First come, first served: skips preference sign-up and the allocator, and is
+        // open straight away on the "Open GTA slots" page, whatever its date.
+        const isFirstCome = (p) => String((p && p.firstCome) || '').trim().toLowerCase() === 'yes';
+        const notFirstCome = (p) => !isFirstCome(p);
         // Same weekday a year on (52 weeks), as "YYYY-MM-DD".
         const shiftOneYear = (value) => {
             if (!value) return '';
@@ -490,7 +494,7 @@
             const now = new Date();
             // Sessions a student could claim right now on the Open GTA slots tab.
             const openNowIds = new Set(openSlotList(practicals, allocations).map(x => String(x.p.id)));
-            const availablePracticals = practicals.filter(notArchived).filter(p => {
+            const availablePracticals = practicals.filter(notArchived).filter(notFirstCome).filter(p => {
                 // Deadline day is inclusive: signup now closes at the END of the
                 // stated day. Previously new Date('2026-03-04') meant midnight,
                 // so the deadline day itself was already closed.
@@ -1233,6 +1237,12 @@
                                        onChange={(e) => setNewPractical({ ...newPractical, expertiseRequired: e.target.checked ? 'Yes' : 'No' })} />
                                 <span><strong>Expertise required:</strong> only allocate GTAs who have at least one of the tags above (use for specialist practicals, e.g. phylogenetics)</span>
                             </label>
+                            <label className="flex items-start gap-2 mt-2 text-sm cursor-pointer">
+                                <input type="checkbox" className="mt-0.5"
+                                       checked={isFirstCome(newPractical)}
+                                       onChange={(e) => setNewPractical({ ...newPractical, firstCome: e.target.checked ? 'Yes' : '' })} />
+                                <span><strong>⚡ First come, first served:</strong> skip the preference sign-up and allocation; GTAs can volunteer for it straight away on the "Open GTA slots" page (use for urgent gaps)</span>
+                            </label>
                         </div>
 
                         <button
@@ -1342,9 +1352,13 @@
                                                     {practical.teachingStaff && <span className="ml-2">• 👥 {practical.teachingStaff}</span>}
                                                 </div>
                                                 <div className="flex items-center gap-2 mt-1">
+                                                    {isFirstCome(practical) ? (
+                                                        <span className="text-xs px-2 py-1 rounded bg-amber-100 text-amber-800">⚡ First come, first served</span>
+                                                    ) : (
                                                     <span className={`text-xs px-2 py-1 rounded ${isOpen ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
                                                         {isOpen ? 'Open for signup' : 'Signup closed'}
                                                     </span>
+                                                    )}
                                                     {practical.documentUrl && (
                                                         <a href={practical.documentUrl} target="_blank" rel="noopener noreferrer" className="text-xs px-2 py-1 rounded bg-blue-100 text-blue-700 hover:bg-blue-200">
                                                             📄 Handbook
@@ -1639,6 +1653,12 @@
                                        onChange={(e) => setEditingPractical({ ...editingPractical, expertiseRequired: e.target.checked ? 'Yes' : 'No' })} />
                                 <span><strong>Expertise required:</strong> only allocate GTAs who have at least one of the tags above (use for specialist practicals, e.g. phylogenetics)</span>
                             </label>
+                            <label className="flex items-start gap-2 mt-2 text-sm cursor-pointer">
+                                <input type="checkbox" className="mt-0.5"
+                                       checked={isFirstCome(editingPractical)}
+                                       onChange={(e) => setEditingPractical({ ...editingPractical, firstCome: e.target.checked ? 'Yes' : '' })} />
+                                <span><strong>⚡ First come, first served:</strong> skip the preference sign-up and allocation; GTAs can volunteer for it straight away on the "Open GTA slots" page (use for urgent gaps)</span>
+                            </label>
                                 </div>
 
                                 </div>
@@ -1928,7 +1948,7 @@
         const SAME_DAY_CUTOFF_MINUTES = 120;
         const claimableNow = (p) => {
             const k = gtaDayKey(p.date), today = gtaDayKey(new Date());
-            if (!k || k < today || k > OPEN_SLOTS_UNTIL) return false;
+            if (!k || k < today || (k > OPEN_SLOTS_UNTIL && !isFirstCome(p))) return false;
             if (k > today) return true;
             const s = gtaSessions(p);
             if (s.length === 1 && s[0][0] === 0 && s[0][1] === 24 * 60) return false; // no times set
@@ -2596,7 +2616,7 @@
 
                             {(() => {
                                 const ids = [...new Set([...allocations.map(a => String(a.practicalId)),
-                                    ...practicals.filter(notArchived).filter(p => gtaDayKey(p.date) >= gtaDayKey(new Date()) && gtaDayKey(p.date) <= OPEN_SLOTS_UNTIL).map(p => String(p.id))])];
+                                    ...practicals.filter(notArchived).filter(p => gtaDayKey(p.date) >= gtaDayKey(new Date()) && (gtaDayKey(p.date) <= OPEN_SLOTS_UNTIL || isFirstCome(p))).map(p => String(p.id))])];
                                 const gaps = ids.map(id => ({ id, ...practicalCover(id, allocations, practicals) }))
                                     .filter(g => g.short > 0 && g.practical)
                                     .sort((a, b) => gtaDayKey(a.practical.date).localeCompare(gtaDayKey(b.practical.date)));
@@ -3044,7 +3064,7 @@
             const [confirming, setConfirming] = useState(false);
             const [message, setMessage] = useState(null);
             const todayKey = gtaDayKey(new Date());
-            const current = practicals.filter(notArchived);
+            const current = practicals.filter(notArchived).filter(notFirstCome);
             const targets = deadline ? current.filter(p => gtaDayKey(p.date) && gtaDayKey(p.date) > deadline) : [];
             const alreadySet = targets.filter(p => gtaDayKey(p.deadline) === deadline).length;
             const closedNow = targets.filter(p => new Date() >= endOfDay(p.deadline || p.date)).length;
@@ -3102,6 +3122,97 @@
                     {deadline && !valid && <p className="text-sm text-red-600 mt-2">Choose a date from today onwards.</p>}
                     {valid && !targets.length && <p className="text-sm text-gray-600 mt-2">No current practicals run after that date.</p>}
                     {message && <p className={`text-sm mt-2 font-medium ${message.ok ? 'text-green-700' : 'text-red-600'}`}>{message.text}</p>}
+                </div>
+            );
+        };
+
+        // DPS: add several practicals at once from CSV pasted from a spreadsheet.
+        // Header row uses the practical field names (name, courseCode, date, ...).
+        const parseCSV = (text) => {
+            const rows = []; let row = [], cell = '', q = false;
+            for (let i = 0; i < text.length; i++) {
+                const c = text[i];
+                if (q) { if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
+                else if (c === '"') q = true;
+                else if (c === ',' || c === '\t') { row.push(cell); cell = ''; }
+                else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+                else cell += c;
+            }
+            if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+            return rows.filter(r => r.some(x => x.trim() !== ''));
+        };
+        const IMPORT_FIELDS = ['name', 'courseCode', 'date', 'deadline', 'slots', 'tags', 'expertiseRequired', 'firstCome', 'documentUrl',
+            'convenorEmail', 'teachingStaff', 'location', 'morningStart', 'morningEnd', 'afternoonStart', 'afternoonEnd'];
+        const ImportPracticalsPanel = ({ ctx }) => {
+            const { addPractical, isSaving } = ctx;
+            const [open, setOpen] = useState(false);
+            const [text, setText] = useState('');
+            const [busy, setBusy] = useState(false);
+            const [message, setMessage] = useState(null);
+            const rows = parseCSV(text);
+            const header = (rows[0] || []).map(h => h.trim());
+            const unknown = header.filter(h => h && !IMPORT_FIELDS.includes(h));
+            const items = rows.slice(1).map(r => Object.fromEntries(header.map((h, i) => [h, (r[i] || '').trim()])));
+            const problems = items.map((it, i) => {
+                const errs = [];
+                if (!it.name) errs.push('no name');
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(it.date || '')) errs.push('date must be YYYY-MM-DD');
+                if (!(+it.slots > 0)) errs.push('slots must be a number');
+                if (!it.location) errs.push('no location');
+                if (!(it.morningStart && it.morningEnd) && !(it.afternoonStart && it.afternoonEnd)) errs.push('no session times');
+                return errs.length ? `Row ${i + 2}: ${errs.join(', ')}` : null;
+            }).filter(Boolean);
+            const ready = header.length > 0 && items.length > 0 && !unknown.length && !problems.length;
+
+            const run = async () => {
+                setBusy(true); setMessage(null);
+                let n = 0;
+                for (const it of items) {
+                    await addPractical({
+                        ...it,
+                        slots: parseInt(it.slots, 10),
+                        tags: (it.tags || '').split(/[;,]/).map(t => t.trim()).filter(Boolean),
+                        expertiseRequired: String(it.expertiseRequired || '').toLowerCase() === 'yes' ? 'Yes' : 'No',
+                        firstCome: String(it.firstCome || '').toLowerCase() === 'yes' ? 'Yes' : '',
+                        deadline: it.deadline || it.date
+                    });
+                    n++;
+                    await new Promise(r => setTimeout(r, 5)); // keep ids (Date.now) unique
+                }
+                setBusy(false); setText('');
+                setMessage(`Added ${n} practical(s). Check them in the list below.`);
+            };
+
+            return (
+                <div className="bg-white rounded-lg shadow-md p-6 mb-6">
+                    <button onClick={() => setOpen(!open)} className="w-full flex justify-between items-center text-left">
+                        <h3 className="text-xl font-semibold">📥 Import practicals (CSV)</h3>
+                        <span className="text-sm text-blue-600">{open ? 'Hide ▲' : 'Show ▼'}</span>
+                    </button>
+                    {message && <p className="text-sm mt-2 font-medium text-green-700">{message}</p>}
+                    {open && (
+                        <div className="mt-3">
+                            <p className="text-sm text-gray-600 mb-2">
+                                Paste CSV (or cells copied from a spreadsheet) with a header row. Columns: <code className="text-xs">{IMPORT_FIELDS.join(', ')}</code>.
+                                Dates as YYYY-MM-DD, times as HH:MM, tags separated by ";", expertiseRequired and firstCome as Yes or blank.
+                            </p>
+                            <textarea value={text} onChange={e => { setText(e.target.value); setMessage(null); }}
+                                      rows={8} className="w-full p-2 border rounded font-mono text-xs" placeholder="name,courseCode,date,slots,location,morningStart,morningEnd,..." />
+                            {unknown.length > 0 && <p className="text-sm text-red-600 mt-1">Unknown column(s): {unknown.join(', ')}</p>}
+                            {problems.slice(0, 8).map(pr => <p key={pr} className="text-sm text-red-600">{pr}</p>)}
+                            {items.length > 0 && !unknown.length && (
+                                <div className="text-xs text-gray-700 mt-2 max-h-48 overflow-y-auto border rounded p-2 bg-gray-50">
+                                    {items.map((it, i) => (
+                                        <div key={i}>{it.date} • {it.name} • {[it.morningStart && `${it.morningStart}–${it.morningEnd}`, it.afternoonStart && `${it.afternoonStart}–${it.afternoonEnd}`].filter(Boolean).join(' & ')} • {it.slots} slot(s) • {it.location}{String(it.firstCome).toLowerCase() === 'yes' ? ' • ⚡ first come' : ''}</div>
+                                    ))}
+                                </div>
+                            )}
+                            <button onClick={run} disabled={!ready || busy || isSaving}
+                                    className="mt-3 bg-purple-600 text-white px-4 py-2 rounded hover:bg-purple-700 disabled:opacity-50">
+                                {busy ? 'Adding…' : `Add ${items.length} practical(s)`}
+                            </button>
+                        </div>
+                    )}
                 </div>
             );
         };
@@ -3182,6 +3293,7 @@
                     </div>
 
                     <SignupDeadlinePanel ctx={ctx} />
+                    <ImportPracticalsPanel ctx={ctx} />
                     <PracticalsAndSubmissions ctx={ctx} />
                     <DPSTools ctx={ctx} />
                 </div>
@@ -3459,9 +3571,8 @@
                     afternoonEnd: practical.afternoonEnd || ''
                 };
                 
-                // Optimistic update
-                const newPracticals = [...practicals, newPractical];
-                setPracticals(newPracticals);
+                // Optimistic update (functional, so several adds in a row all stick)
+                setPracticals(prev => [...prev, newPractical]);
                 
                 if (isConfigured) {
                     setIsSaving(true);
@@ -3482,7 +3593,8 @@
                         morningEnd: newPractical.morningEnd || '',
                         afternoonStart: newPractical.afternoonStart || '',
                         afternoonEnd: newPractical.afternoonEnd || '',
-                        archived: ''
+                        archived: '',
+                        firstCome: isFirstCome(newPractical) ? 'Yes' : ''
                     };
                     await SheetsAPI.append('Practicals', rowData);
                     setIsSaving(false);
@@ -3580,7 +3692,8 @@
                         morningEnd: updatedPractical.morningEnd || '',
                         afternoonStart: updatedPractical.afternoonStart || '',
                         afternoonEnd: updatedPractical.afternoonEnd || '',
-                        archived: isArchived(updatedPractical) ? 'Yes' : ''
+                        archived: isArchived(updatedPractical) ? 'Yes' : '',
+                        firstCome: isFirstCome(updatedPractical) ? 'Yes' : ''
                     };
                     await SheetsAPI.updateRow('Practicals', rowData);
                     setIsSaving(false);
@@ -3678,7 +3791,7 @@
 
             const runAllocation = async () => {
                 // Archived (previous-term) practicals never take part in an allocation.
-                const activePracticals = practicals.filter(notArchived);
+                const activePracticals = practicals.filter(notArchived).filter(notFirstCome);
                 const results = [];
                 const studentAllocations = {};
                 const practicalFills = {};
