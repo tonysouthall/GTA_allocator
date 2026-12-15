@@ -1018,9 +1018,6 @@
                 .sort((a, b) => (a.courseCode || '').localeCompare(b.courseCode || '') || gtaDayKey(a.date).localeCompare(gtaDayKey(b.date)));
             const todayKey = gtaDayKey(new Date());
             const pastActive = activePracticals.filter(p => gtaDayKey(p.date) && gtaDayKey(p.date) < todayKey);
-            // Upcoming practicals whose sign-up deadline has already passed.
-            const closedUpcoming = activePracticals.filter(p =>
-                gtaDayKey(p.date) && gtaDayKey(p.date) > todayKey && new Date() >= endOfDay(p.deadline || p.date));
             // Copy an archived practical into the Add form, dates moved on a year
             // (same weekday), for the convenor to check and add.
             const reusePractical = (p) => {
@@ -1293,33 +1290,6 @@
                         <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
                             <h3 className="text-xl font-semibold">Current Practicals ({activePracticals.length})</h3>
                             <div className="flex flex-wrap gap-2">
-                            {closedUpcoming.length > 0 && (
-                                <button
-                                    onClick={async () => {
-                                        const ans = prompt(`${closedUpcoming.length} upcoming practical(s) have a sign-up deadline that has already passed:\n\n` +
-                                            closedUpcoming.map(p => `• ${p.name} (${new Date(p.date).toLocaleDateString('en-GB')})`).join('\n') +
-                                            `\n\nNew sign-up deadline for all of these (YYYY-MM-DD):`, '');
-                                        if (ans === null) return;
-                                        const k = gtaDayKey(ans.trim());
-                                        if (!/^\d{4}-\d{2}-\d{2}$/.test(ans.trim()) || !k || k < todayKey) { alert('Please enter a date from today onwards, as YYYY-MM-DD.'); return; }
-                                        const tooLate = closedUpcoming.filter(p => gtaDayKey(p.date) <= k);
-                                        if (tooLate.length && !confirm(`${tooLate.length} of these run on or before ${k}, so their deadline would be after the session:\n\n` + tooLate.map(p => '• ' + p.name).join('\n') + '\n\nContinue anyway?')) return;
-                                        const ids = new Set(closedUpcoming.map(p => String(p.id)));
-                                        const before = practicals;
-                                        setPracticals(practicals.map(p => ids.has(String(p.id)) ? { ...p, deadline: k } : p));
-                                        if (!isConfigured) return;
-                                        setIsSaving(true);
-                                        const ok = await SheetsAPI.updateRowsVerified('Practicals', [...ids].map(id => ({ match: { id }, values: { deadline: k } })));
-                                        setIsSaving(false);
-                                        if (ok) alert(`Sign-up reopened for ${ids.size} practical(s), deadline ${new Date(k).toLocaleDateString('en-GB')}.`);
-                                        else { setPracticals(before); alert('Could not save to Google Sheets - nothing was changed.'); }
-                                    }}
-                                    disabled={isSaving}
-                                    className="text-sm bg-green-600 text-white px-3 py-1.5 rounded hover:bg-green-700 disabled:opacity-50"
-                                >
-                                    🔓 Reopen closed upcoming ({closedUpcoming.length})
-                                </button>
-                            )}
                             {pastActive.length > 0 && (
                                 <button
                                     onClick={async () => {
@@ -3065,6 +3035,77 @@
             );
         };
 
+        // DPS: give every current (non-archived) practical the same sign-up deadline.
+        // Only practicals that run after the new deadline are changed, so past
+        // sessions are never reopened. No pop-ups: works in any browser.
+        const SignupDeadlinePanel = ({ ctx }) => {
+            const { practicals, setPracticals, isSaving, setIsSaving, isConfigured } = ctx;
+            const [deadline, setDeadline] = useState('');
+            const [confirming, setConfirming] = useState(false);
+            const [message, setMessage] = useState(null);
+            const todayKey = gtaDayKey(new Date());
+            const current = practicals.filter(notArchived);
+            const targets = deadline ? current.filter(p => gtaDayKey(p.date) && gtaDayKey(p.date) > deadline) : [];
+            const alreadySet = targets.filter(p => gtaDayKey(p.deadline) === deadline).length;
+            const closedNow = targets.filter(p => new Date() >= endOfDay(p.deadline || p.date)).length;
+            const valid = /^\d{4}-\d{2}-\d{2}$/.test(deadline) && deadline >= todayKey;
+            const fmt = (k) => new Date(k + 'T12:00:00').toLocaleDateString('en-GB');
+
+            const apply = async () => {
+                const ids = targets.map(p => String(p.id));
+                const before = practicals;
+                const idSet = new Set(ids);
+                setPracticals(practicals.map(p => idSet.has(String(p.id)) ? { ...p, deadline } : p));
+                setConfirming(false);
+                if (!isConfigured) { setMessage({ ok: true, text: `Deadline set to ${fmt(deadline)} for ${ids.length} practical(s).` }); return; }
+                setIsSaving(true);
+                const ok = await SheetsAPI.updateRowsVerified('Practicals', ids.map(id => ({ match: { id }, values: { deadline } })));
+                setIsSaving(false);
+                if (ok) setMessage({ ok: true, text: `Done: sign-up deadline is now ${fmt(deadline)} for ${ids.length} practical(s).` });
+                else { setPracticals(before); setMessage({ ok: false, text: 'Could not save to Google Sheets, so nothing was changed. Try Refresh, then again.' }); }
+            };
+
+            return (
+                <div className="bg-white rounded-lg shadow-md p-6 mb-6 border-l-4 border-green-500">
+                    <h3 className="text-xl font-semibold mb-1">📅 Sign-up deadline for all current practicals</h3>
+                    <p className="text-sm text-gray-600 mb-3">
+                        Sets the same deadline on every practical that isn't archived and runs after that date. This reopens any whose sign-up has closed.
+                        Practicals on or before the date (e.g. last term's) are left alone.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-3">
+                        <input type="date" value={deadline} min={todayKey}
+                               onChange={e => { setDeadline(e.target.value); setConfirming(false); setMessage(null); }}
+                               className="p-2 border rounded" />
+                        {!confirming ? (
+                            <button onClick={() => setConfirming(true)} disabled={!valid || !targets.length || isSaving}
+                                    className="bg-green-600 text-white px-4 py-2 rounded hover:bg-green-700 disabled:opacity-50">
+                                Apply to {targets.length} practical(s)
+                            </button>
+                        ) : (
+                            <>
+                                <span className="text-sm font-medium">Set {targets.length} practical(s) to {fmt(deadline)}?</span>
+                                <button onClick={apply} disabled={isSaving}
+                                        className="bg-green-700 text-white px-4 py-2 rounded hover:bg-green-800 disabled:opacity-50">
+                                    {isSaving ? 'Saving…' : 'Yes, set deadline'}
+                                </button>
+                                <button onClick={() => setConfirming(false)} className="px-4 py-2 border rounded hover:bg-gray-50">Cancel</button>
+                            </>
+                        )}
+                    </div>
+                    {valid && targets.length > 0 && !message && (
+                        <p className="text-sm text-gray-600 mt-2">
+                            {targets.length} practical(s) from {fmt(targets.map(p => gtaDayKey(p.date)).sort()[0])} onwards
+                            {closedNow ? ` · ${closedNow} currently closed will reopen` : ''}
+                            {alreadySet ? ` · ${alreadySet} already have this deadline` : ''}
+                        </p>
+                    )}
+                    {deadline && !valid && <p className="text-sm text-red-600 mt-2">Choose a date from today onwards.</p>}
+                    {valid && !targets.length && <p className="text-sm text-gray-600 mt-2">No current practicals run after that date.</p>}
+                    {message && <p className={`text-sm mt-2 font-medium ${message.ok ? 'text-green-700' : 'text-red-600'}`}>{message.text}</p>}
+                </div>
+            );
+        };
+
         const DPSView = ({ ctx }) => {
             const {
                     view, setView, isAdminAuthenticated, setIsAdminAuthenticated, isDPSAuthenticated,
@@ -3140,6 +3181,7 @@
                         </div>
                     </div>
 
+                    <SignupDeadlinePanel ctx={ctx} />
                     <PracticalsAndSubmissions ctx={ctx} />
                     <DPSTools ctx={ctx} />
                 </div>
